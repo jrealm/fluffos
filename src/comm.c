@@ -191,6 +191,33 @@ int has_console = -1;
  */
 static int addr_server_fd = -1;
 
+/*
+ * accept() that fails for want of fds or memory leaves the connection
+ * queued, so the listening socket stays readable and select() would
+ * return at once on every pass.  Leave listening sockets out of select()
+ * until accept_paused_until instead.
+ */
+static long accept_paused_until;
+
+/* after a failed accept(): pause accepting if it ran out of resources */
+void pause_accept_if_exhausted (void)
+{
+	switch (socket_errno) {
+	case EMFILE:
+	case ENFILE:
+#ifdef ENOBUFS
+	case ENOBUFS:
+#endif
+	case ENOMEM:
+		accept_paused_until = current_time + 1;
+	}
+}
+
+int accept_paused (void)
+{
+	return current_time < accept_paused_until;
+}
+
 static
 void set_linemode (interactive_t * ip)
 {
@@ -1867,7 +1894,7 @@ INLINE void make_selectmasks()
 	 * set new user accept fd in readmask.
 	 */
 	for (i = 0; i < 5; i++) {
-		if (!external_port[i].port) continue;
+		if (!external_port[i].port || accept_paused()) continue;
 		FD_SET(external_port[i].fd, &readmask);
 		if(external_port[i].fd > max_fd)
 			max_fd = external_port[i].fd;
@@ -1903,7 +1930,8 @@ INLINE void make_selectmasks()
 	for (i = 0; i < max_lpc_socks; i++) {
 		if (lpc_socks[i].state != STATE_CLOSED) {
 			if (lpc_socks[i].state != STATE_FLUSHING &&
-					(lpc_socks[i].flags & S_WACCEPT) == 0){
+					(lpc_socks[i].flags & S_WACCEPT) == 0 &&
+					!(lpc_socks[i].state == STATE_LISTEN && accept_paused())){
 				FD_SET(lpc_socks[i].fd, &readmask);
 				if(lpc_socks[i].fd > max_fd)
 					max_fd = lpc_socks[i].fd;
@@ -1941,18 +1969,22 @@ INLINE void process_io()
 	for (i = 0; i < max_users; i++) {
 		if (!all_users[i] || (all_users[i]->iflags & CLOSING))
 			continue;
+		/*
+		 * remove a dead link even with commands queued: get_user_command()
+		 * skips it, so they would never run, and its unsent output would
+		 * keep it in writemask and select() would never wait.
+		 */
+		if (all_users[i]->iflags & NET_DEAD) {
+			remove_interactive(all_users[i]->ob, 0);
+			continue;
+		}
 		/* with commands still queued, don't read more; keep writing */
-		if (!(all_users[i]->iflags & CMD_IN_BUF)) {
-			if (all_users[i]->iflags & NET_DEAD) {
-				remove_interactive(all_users[i]->ob, 0);
+		if (!(all_users[i]->iflags & CMD_IN_BUF) &&
+				FD_ISSET(all_users[i]->fd, &readmask)) {
+			debug(connections, ("process_io: USER %d\n", i));
+			get_user_data(all_users[i]);
+			if (!all_users[i])
 				continue;
-			}
-			if (FD_ISSET(all_users[i]->fd, &readmask)) {
-				debug(connections, ("process_io: USER %d\n", i));
-				get_user_data(all_users[i]);
-				if (!all_users[i])
-					continue;
-			}
 		}
 		if (FD_ISSET(all_users[i]->fd, &writemask))
 			retry_flush(all_users[i]);
@@ -2038,6 +2070,7 @@ static void new_user_handler (int which)
 		if (1) {
 #endif
 			socket_perror("new_user_handler: accept", 0);
+			pause_accept_if_exhausted();
 		}
 		return;
 	}

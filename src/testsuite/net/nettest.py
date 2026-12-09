@@ -5,7 +5,7 @@ Run by run.sh inside a container whose net.ipv4.tcp_wmem is capped at 16K,
 so a client that stops reading fills the driver's socket quickly.  Expects
 the testsuite driver on port 4000 (telnet) and 4001 (websocket).
 
-usage: nettest.py DEBUG_LOG
+usage: nettest.py DEBUG_LOG DRIVER_PID
 """
 import os, re, socket, struct, sys, time
 
@@ -15,7 +15,9 @@ LINE = 'sprintf("L%07d 0123456789abcdefghijklmnopqrstuvwxyz0123456789\\n", i)'
 LINE_RE = rb"L(\d{7}) "
 WHOLE_LINE_RE = rb"L\d{7} [0-9a-z]{46}\r\n"
 OVERFLOW_LINES = 35000          # about 2MB, more than MAX_MESSAGE_BUFFER_SIZE
+FD_LIMIT = 256                  # run.sh starts the driver with ulimit -n 256
 debug_log = sys.argv[1]
+driver_pid = sys.argv[2]
 
 
 def lines_eval(n):
@@ -239,6 +241,58 @@ def queued_commands():
     return got == n and took < 0.5, "%d of %d results in %.2fs" % (got, n, took)
 
 
+def driver_cpu_seconds():
+    with open("/proc/%s/stat" % driver_pid) as f:
+        fields = f.read().rsplit(")", 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def dead_with_queued_commands():
+    """Disconnected while commands are still queued: removed, no busy loop."""
+    t = Telnet()
+    t.s.sendall((lines_eval(OVERFLOW_LINES) + "\n").encode() +
+                b"".join(b"eval return %d\n" % k for k in range(5)))
+    time.sleep(10)              # client_too_slow() marks it NET_DEAD
+    t.s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    t.s.close()                 # RST: the socket now selects writable
+    time.sleep(1)
+    before = driver_cpu_seconds()
+    time.sleep(3)
+    used = driver_cpu_seconds() - before
+    return used < 0.5, "driver used %.2fs CPU in 3s" % used
+
+
+def out_of_fds():
+    """Connections past the driver's fd limit wait without a busy loop."""
+    mark = log_mark()
+    socks = []
+    for _ in range(FD_LIMIT + 50):
+        s = socket.socket()
+        s.setblocking(False)
+        s.connect_ex((HOST, TELNET_PORT))
+        socks.append(s)
+    time.sleep(2)               # the driver accepts until it runs out of fds
+    before = driver_cpu_seconds()
+    time.sleep(3)
+    used = driver_cpu_seconds() - before
+    try:
+        with open(debug_log, "rb") as f:
+            f.seek(mark)
+            errors = f.read().count(b"Too many open files")
+    except OSError:
+        errors = -1
+    for s in socks:
+        s.close()
+    time.sleep(2)               # the driver notices and frees their fds
+    try:
+        alive = Telnet().alive()
+    except OSError:
+        alive = False
+    return (used < 0.5 and 0 < errors < 20 and alive,
+            "driver used %.2fs CPU in 3s, %d accept errors logged, "
+            "new login works %s" % (used, errors, alive))
+
+
 def big_gmcp():
     """A 48K GMCP message to a client reading late arrives whole."""
     t = Telnet()
@@ -267,8 +321,9 @@ def driver_error_encoding():
 
 
 TESTS = [telnet_slow_reader, telnet_stopped_reader, ws_slow_reader,
-         ws_fast_reader, ws_stopped_reader, queued_commands, big_gmcp,
-         driver_error_encoding]
+         ws_fast_reader, ws_stopped_reader, queued_commands,
+         dead_with_queued_commands, big_gmcp,
+         driver_error_encoding, out_of_fds]
 
 failed = 0
 for test in TESTS:

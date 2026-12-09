@@ -20,7 +20,7 @@ fi
 if [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" != "true" ]; then
 	docker rm -f "$NAME" >/dev/null 2>&1 || true
 	echo "creating container $NAME"
-	docker run -d --name "$NAME" --sysctl net.ipv4.tcp_wmem="4096 16384 16384" \
+	docker run -d --init --name "$NAME" --sysctl net.ipv4.tcp_wmem="4096 16384 16384" \
 		-v "$PWD":/ro:ro almalinux:10 sleep infinity >/dev/null
 	docker exec "$NAME" bash -c 'dnf -y -q install dnf-plugins-core &&
 		dnf config-manager --set-enabled crb &&
@@ -63,13 +63,15 @@ sed -i 's|^\(\s*\)err = catch(login_ob = new(LOGIN_OB));|\1if (port == 4001)\n\1
 cp etc/config.test etc/config.net
 echo "external_port_2 : websocket 4001" >>etc/config.net
 
-../driver etc/config.net >/tmp/driver.log 2>&1 &
+# a low fd limit lets nettest.py run the driver out of fds
+(ulimit -n 256; exec ../driver etc/config.net) >/tmp/driver.log 2>&1 &
+pid=$!
 for i in $(seq 50); do
 	(exec 3<>/dev/tcp/127.0.0.1/4001) 2>/dev/null && break
 	sleep 0.2
 done
 rc=0
-python3 net/nettest.py log/debug.log || rc=$?
+python3 net/nettest.py log/debug.log $pid || rc=$?
 pkill -x driver || true
 exit $rc
 EOF

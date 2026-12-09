@@ -28,6 +28,8 @@ testsuite/net/run.sh --clean  # 移除 container
 | `ws_fast_reader` | websocket client 一直在讀：不缺行、不跨 frame（對照組） |
 | `ws_stopped_reader` | 同 `telnet_stopped_reader`，走 websocket |
 | `queued_commands` | 一次送 60 個指令：0.5 秒內全部有結果，不會被 `select()` 拖慢 |
+| `dead_with_queued_commands` | 送一個約 2MB 的指令再加 5 個排隊指令，client 不讀，被斷線後用 RST 關掉：之後 3 秒 driver 的 CPU 用量要低於 0.5 秒 |
+| `out_of_fds` | driver 以 `ulimit -n 256` 執行，一次開 300 條連線讓它用完 fd：3 秒內 CPU 用量要低於 0.5 秒、`accept` 錯誤不洗版，連線關掉後要能重新登入 |
 | `big_gmcp` | 48K 的 GMCP，client 2 秒後才讀：開頭、內容、結尾都完整 |
 | `driver_error_encoding` | driver 自己印的錯誤訊息（too deep recursion）要經過玩家的編碼轉換 |
 

@@ -223,6 +223,8 @@ int set_call (object_t *, sentence_t *, int);
 void remove_interactive (object_t *, int);
 int flush_message (interactive_t *);
 void retry_flush (interactive_t *);
+void pause_accept_if_exhausted (void);
+int accept_paused (void);
 int interactive_memory (void);
 int query_addr_number (const char *, svalue_t *);
 char *query_ip_name (object_t *);

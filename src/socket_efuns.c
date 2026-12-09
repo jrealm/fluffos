@@ -452,6 +452,7 @@ int socket_accept (int fd, svalue_t * read_callback, svalue_t * write_callback)
             return EEINTR;
         default:
             socket_perror("socket_accept: accept", 0);
+            pause_accept_if_exhausted();
             return EEACCEPT;
         }
     }
